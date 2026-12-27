@@ -1,0 +1,30 @@
+[package]
+name = "haiwan-player"
+version = "0.1.0"
+edition = "2021"
+description = "海湾播放器 - 基于 libmpv + Slint 的本地视频播放器"
+license = "GPL-3.0-only"
+readme = "README.md"
+repository = "https://github.com/lizhongqu/haiwan-player"
+
+[dependencies]
+# 只启用软件渲染器：视频由 libmpv 子窗口独立绘制，Slint 只画控制栏/菜单；
+# 避免 femtovg 的 OpenGL 上下文在部分显卡/驱动或 DWM 状态下失效导致界面不绘制
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+libloading = "0.9"
+rfd = "0.18"
+# 磁力链接播放：纯 Rust BT 引擎（默认特性含 reqwest default-tls / schannel）
+librqbit = "8.0"
+# 构造 SessionOptions.trackers 需要（librqbit 已间接依赖，不增加编译量）
+url = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 3
+strip = true
+# 不使用 LTO：thin LTO 在链接阶段会占用数 GB 内存，曾把系统页面文件撑大到 17GB
+lto = false
+codegen-units = 16

@@ -1,0 +1,19 @@
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.slint text eol=lf
+*.md text eol=lf
+LICENSE text eol=lf
+*.png binary
+*.ico binary
+*.mp4 binary
+*.dll binary
+*.lib binary
+*.a binary

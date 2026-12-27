@@ -1,0 +1,4 @@
+# 本文件不设置 target-dir 或 linker 绝对路径：
+# - 默认构建目录为项目内 target/（可用环境变量 CARGO_TARGET_DIR 覆盖）；
+# - 默认使用工具链自带的 MinGW 链接器。请将仓库放在纯英文（ASCII）路径下构建，
+#   GNU ld.exe / dlltool.exe 不支持中文等非 ASCII 绝对路径。

@@ -1,0 +1,1025 @@
+import { ScrollView } from "std-widgets.slint";
+
+// 播放列表条目（名字由 Rust 侧根据路径生成）
+export struct PlaylistItem {
+    name: string,
+}
+
+// 进度条 / 音量条：点击或拖动松手后触发 seek(0..1)
+component SeekBar inherits Rectangle {
+    in property <float> value: 0.0;
+    in property <float> a-pos: -1.0;
+    in property <float> b-pos: -1.0;
+    in property <bool> bar-enabled: true;
+    out property <bool> dragging: touch.pressed;
+    callback seek-pressed(bool);
+    callback seek(float);
+
+    property <float> drag-value: value;
+
+    height: 22px;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.bar-enabled;
+        changed pressed => {
+            root.seek-pressed(self.pressed);
+            if (self.pressed) {
+                root.drag-value = clamp(self.mouse-x / max(root.width, 1px), 0.0, 1.0);
+            } else {
+                root.seek(root.drag-value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = clamp(self.mouse-x / max(root.width, 1px), 0.0, 1.0);
+            }
+        }
+    }
+
+    // 轨道（方案 B 细线风格）
+    Rectangle {
+        x: 0;
+        width: parent.width;
+        y: (parent.height - self.height) / 2;
+        height: 3px;
+        border-radius: 2px;
+        background: #5a6270;
+    }
+
+    // 已播放部分
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.dragging ? root.drag-value : root.value, 0.0, 1.0);
+        y: (parent.height - self.height) / 2;
+        height: 3px;
+        border-radius: 2px;
+        background: #5b9dff;
+    }
+
+    // AB 循环区间与 A/B 标记
+    if (root.a-pos >= 0.0 && root.b-pos > root.a-pos) : Rectangle {
+        x: parent.width * clamp(root.a-pos, 0.0, 1.0);
+        width: parent.width * clamp(root.b-pos - root.a-pos, 0.0, 1.0);
+        y: (parent.height - 7px) / 2;
+        height: 7px;
+        background: #ffb34755;
+    }
+    if (root.a-pos >= 0.0) : Rectangle {
+        x: parent.width * clamp(root.a-pos, 0.0, 1.0) - 1px;
+        width: 2px;
+        height: 11px;
+        y: (parent.height - self.height) / 2;
+        background: #ffb347;
+    }
+    if (root.b-pos >= 0.0) : Rectangle {
+        x: parent.width * clamp(root.b-pos, 0.0, 1.0) - 1px;
+        width: 2px;
+        height: 11px;
+        y: (parent.height - self.height) / 2;
+        background: #ffb347;
+    }
+
+    // 圆点
+    Rectangle {
+        width: 9px;
+        height: 9px;
+        border-radius: 5px;
+        background: #ffffff;
+        x: (parent.width - self.width) * clamp(root.dragging ? root.drag-value : root.value, 0.0, 1.0);
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// 矢量线性图标（24×24 viewBox）
+component UiIcon inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: #dce2ee;
+
+    width: 18px;
+    height: 18px;
+
+    if (icon == "folder") : Path {
+        width: 100%; height: 100%;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.tint; stroke-width: 2px; stroke-line-join: round; fill: transparent;
+        commands: "M 3 20 L 3 5 L 9 5 L 11 7.5 L 21 7.5 L 21 20 Z";
+    }
+    if (icon == "back") : Path {
+        width: 100%; height: 100%;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.tint; stroke-width: 2.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 12 6 L 6 12 L 12 18 M 19 6 L 13 12 L 19 18";
+    }
+    if (icon == "fwd") : Path {
+        width: 100%; height: 100%;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.tint; stroke-width: 2.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 12 6 L 18 12 L 12 18 M 5 6 L 11 12 L 5 18";
+    }
+    if (icon == "list") : Rectangle {
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+            commands: "M 4 6.5 L 17 6.5 M 4 12 L 14 12 M 4 17.5 L 14 17.5";
+        }
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            fill: root.tint; stroke: transparent;
+            commands: "M 17 13 L 22 16.8 L 17 20.6 Z";
+        }
+    }
+    if (icon == "fs") : Path {
+        width: 100%; height: 100%;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.tint; stroke-width: 2.2px; stroke-line-cap: round; fill: transparent;
+        commands: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
+    }
+    if (icon == "mute") : Rectangle {
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            fill: root.tint; stroke: transparent;
+            commands: "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z";
+        }
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+            commands: "M 16.5 9.5 L 21.5 14.5 M 21.5 9.5 L 16.5 14.5";
+        }
+    }
+    if (icon == "magnet") : Path {
+        width: 100%; height: 100%;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 6 4 L 6 13 A 6 6 0 0 0 18 13 L 18 4 M 3.5 4 L 8.5 4 M 15.5 4 L 20.5 4";
+    }
+    if (icon == "vol") : Rectangle {
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            fill: root.tint; stroke: transparent;
+            commands: "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z";
+        }
+        Path {
+            width: 100%; height: 100%;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+            commands: "M 15.5 8.5 A 5 5 0 0 1 15.5 15.5 M 18.5 5.5 A 9.5 9.5 0 0 1 18.5 18.5";
+        }
+    }
+}
+
+// 方案 B 极简无边框按钮：默认无底色（图标+文字），悬停/激活才显示淡色圆角底
+component IconButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active: false;
+    callback clicked;
+
+    property <bool> has-icon: root.icon != "";
+
+    height: 40px;
+    width: label.preferred-width + (has-icon ? 48px : 28px);
+    border-radius: 10px;
+    background: touch.pressed ? #283242 : (touch.has-hover ? #1e2530 : (root.active ? #202730 : transparent));
+    border-width: root.active && !touch.has-hover ? 1px : 0px;
+    border-color: #3a506f;
+
+    if (root.has-icon) : UiIcon {
+        x: 12px;
+        y: (parent.height - 18px) / 2;
+        icon: root.icon;
+        tint: root.active ? #8abaff : #dce2ee;
+    }
+
+    label := Text {
+        x: has-icon ? 34px : 14px;
+        y: 0;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? #8abaff : #dce2ee;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 唯一实心主按钮：蓝色圆形播放/暂停，图标随 is-playing 状态切换
+component PlayCircle inherits Rectangle {
+    in property <bool> is-playing: false;
+    callback clicked;
+
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: touch.pressed ? #3a74d8 : (touch.has-hover ? #64a2ff : #4f8cff);
+
+    if (root.is-playing) : Rectangle {
+        Rectangle {
+            x: parent.width / 2 - 7px;
+            y: (parent.height - 15px) / 2;
+            width: 5px; height: 15px;
+            border-radius: 1.5px;
+            background: #ffffff;
+        }
+        Rectangle {
+            x: parent.width / 2 + 2px;
+            y: (parent.height - 15px) / 2;
+            width: 5px; height: 15px;
+            border-radius: 1.5px;
+            background: #ffffff;
+        }
+    }
+
+    if (!root.is-playing) : Path {
+        x: parent.width / 2 - 7px;
+        y: (parent.height - 18px) / 2;
+        width: 16px; height: 18px;
+        viewbox-width: 24; viewbox-height: 24;
+        fill: #ffffff; stroke: transparent;
+        commands: "M 5 4 L 21 12 L 5 20 Z";
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 播放列表行：点击播放，右侧 ✕ 移除
+component PlaylistRow inherits Rectangle {
+    in property <string> name;
+    in property <bool> active: false;
+    callback clicked;
+    callback remove-clicked;
+
+    height: 42px;
+    background: root.active ? #26344d : (row-touch.has-hover ? #1e222c : transparent);
+
+    row-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 12px;
+        y: 0;
+        width: parent.width - 46px;
+        height: parent.height;
+        text: root.name;
+        color: root.active ? #ffffff : #c3cad8;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: parent.width - 34px;
+        y: (parent.height - self.height) / 2;
+        width: 24px;
+        height: 24px;
+        border-radius: 4px;
+        background: del-touch.has-hover ? #3a4252 : transparent;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "×";
+            color: #8a92a3;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        del-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.remove-clicked(); }
+        }
+    }
+}
+
+// 倍速菜单项
+component SpeedItem inherits Rectangle {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> active: false;
+    callback picked(float);
+
+    height: 32px;
+    border-radius: 5px;
+    background: touch.pressed ? #3d4658 : (touch.has-hover ? #2e3545 : transparent);
+
+    Text {
+        x: 10px;
+        y: 0;
+        width: parent.width - 30px;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? #ffffff : #c7cedb;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+
+    // 当前档位标记
+    if (root.active) : Rectangle {
+        x: parent.width - 18px;
+        y: (parent.height - self.height) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: #4f8cff;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.value); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: root.window-title;
+    // 不在这里写死 width/height：固定值会让 Slint 布局忽略 winit 的尺寸变化，
+    // 导致窗口缩放或全屏时控制栏仍留在旧的 1024x640 区域内。初始尺寸在 Rust 侧设置。
+    background: #14161a;
+    default-font-family: "Microsoft YaHei";
+    forward-focus: keys;
+
+    in-out property <string> window-title: "海湾播放器";
+    in-out property <bool> has-video: false;
+    in-out property <bool> is-playing: false;
+    in-out property <float> progress: 0.0;   // 0..1
+    in-out property <float> volume: 80.0;    // 0..100
+    in-out property <bool> muted: false;
+    in-out property <float> speed: 1.0;
+    in-out property <string> time-text: "00:00 / 00:00";
+    in-out property <string> speed-text: "1x";
+    in-out property <string> status-text: "";
+    in-out property <bool> fullscreen: false;
+    // 全屏时控制栏是否显示（由 Rust 按“3 秒无操作自动隐藏”驱动；窗口模式下恒显示）
+    in-out property <bool> bar-visible: true;
+    in-out property <bool> playlist-open: false;
+    in-out property <[PlaylistItem]> items: [];
+    in-out property <int> current-index: -1;
+    // 倍速菜单是否展开（展开时只挖菜单自身矩形孔露出，mpv 尺寸不变）
+    in-out property <bool> speed-menu-open: false;
+    out property <length> speed-menu-x: clamp(330px, 8px, root.width - 148px);
+    out property <length> speed-menu-y: root.height - 84px - 10px - 282px;
+    out property <length> speed-menu-w: 136px;
+    out property <length> speed-menu-h: 282px;
+    // 磁力链接输入面板
+    in-out property <bool> magnet-open: false;
+    in-out property <string> magnet-text: "";
+    in-out property <string> magnet-status: "";
+    // 磁力流播放时的缓冲状态（如「缓冲 12% · 1.2 MB/s」），为空则不显示
+    in-out property <string> stream-status: "";
+    // 通用弹出菜单（字幕轨 / 右键总菜单共用；展开时按 popup-reserve 裁剪 mpv 底部露出）
+    in-out property <bool> popup-open: false;
+    in-out property <string> popup-title: "";
+    in-out property <string> popup-tag: "";
+    in-out property <[string]> popup-items: [];
+    in-out property <[string]> popup-hints: [];
+    in-out property <length> popup-reserve: 332px;
+    in-out property <length> popup-x: 20px;
+    in-out property <length> popup-y: 20px;
+    in-out property <length> popup-width: 320px;
+    in-out property <length> popup-height: 200px;
+    // 键盘/鼠标高亮的菜单行下标（↑↓ 移动、Enter 选中）
+    in-out property <int> popup-index: 0;
+    // 短暂提示（截图已保存 / 已续播至…），显示在进度行右侧
+    in-out property <string> notice: "";
+    in-out property <float> ab-a-pos: -1.0;
+    in-out property <float> ab-b-pos: -1.0;
+
+    callback open-clicked();
+    callback play-pause();
+    callback video-tap();
+    callback seek-back();
+    callback seek-forward();
+    callback seek-pressed(bool);
+    callback seek(float);
+    callback volume-changed(float);
+    callback volume-step(float);
+    callback toggle-mute();
+    callback speed-selected(float);
+    callback toggle-fullscreen();
+    callback toggle-playlist();
+    callback play-index(int);
+    callback remove-index(int);
+    callback clear-playlist();
+    callback prev-item();
+    callback next-item();
+    callback user-activity();
+    callback magnet-submit();
+    callback magnet-cancel();
+    callback popup-pick(int);
+    callback popup-close();
+    callback popup-back();
+    callback popup-help();
+    callback popup-sub-menu();
+    callback popup-audio-menu();
+    callback popup-loop-menu();
+    callback popup-aspect-menu();
+    callback cycle-loop();
+    callback ab-cycle();
+    callback chapter-prev();
+    callback chapter-next();
+    callback screenshot();
+
+    // 常规快捷键统一入口；返回是否已处理（Esc / ? 由调用方按上下文单独处理）
+    function run-shortcut(t: string) -> bool {
+        if (t == Key.Space) { root.play-pause(); return true; }
+        if (t == Key.LeftArrow) { root.seek-back(); return true; }
+        if (t == Key.RightArrow) { root.seek-forward(); return true; }
+        if (t == Key.UpArrow) { root.volume-step(5.0); return true; }
+        if (t == Key.DownArrow) { root.volume-step(-5.0); return true; }
+        if (t == "f" || t == "F" || t == Key.F11) { root.toggle-fullscreen(); return true; }
+        if (t == "l" || t == "L") { root.toggle-playlist(); return true; }
+        if (t == "m" || t == "M") { root.toggle-mute(); return true; }
+        if (t == "o" || t == "O") { root.open-clicked(); return true; }
+        if (t == Key.PageUp) { root.prev-item(); return true; }
+        if (t == Key.PageDown) { root.next-item(); return true; }
+        if (t == "s" || t == "S") { root.screenshot(); return true; }
+        if (t == "c" || t == "C") { root.popup-sub-menu(); return true; }
+        if (t == "b" || t == "B") { root.popup-audio-menu(); return true; }
+        if (t == "r" || t == "R") { root.cycle-loop(); return true; }
+        if (t == "a" || t == "A") { root.popup-aspect-menu(); return true; }
+        if (t == "n" || t == "N") { root.ab-cycle(); return true; }
+        if (t == "," || t == "<") { root.chapter-prev(); return true; }
+        if (t == "." || t == ">") { root.chapter-next(); return true; }
+        return false;
+    }
+
+    // 键盘快捷键（全局焦点）
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            root.user-activity();
+            // 磁力输入面板打开时把按键让给输入框，只处理 Esc 关闭
+            if (root.magnet-open) {
+                if (event.text == Key.Escape) { root.magnet-cancel(); return accept; }
+                return reject;
+            }
+            if (root.speed-menu-open) {
+                if (event.text == Key.Escape) { root.speed-menu-open = false; return accept; }
+                root.speed-menu-open = false;
+                root.run-shortcut(event.text);
+                return accept;
+            }
+            if (root.popup-open) {
+                if (event.text == Key.Escape) { root.popup-back(); return accept; }
+                if (event.text == "?" || event.text == "/") { root.popup-help(); return accept; }
+                if (event.text == Key.UpArrow) {
+                    if (root.popup-items.length > 0) {
+                        root.popup-index = root.popup-index <= 0 ? root.popup-items.length - 1 : root.popup-index - 1;
+                    }
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    if (root.popup-items.length > 0) {
+                        root.popup-index = root.popup-index >= root.popup-items.length - 1 ? 0 : root.popup-index + 1;
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    if (root.popup-index >= 0 && root.popup-index < root.popup-items.length) {
+                        root.popup-pick(root.popup-index);
+                    }
+                    return accept;
+                }
+                // 菜单打开时空格仍可播放/暂停，B/C/A 可直接切换到对应菜单
+                if (event.text == Key.Space) { root.play-pause(); return accept; }
+                if (event.text == "b" || event.text == "B") { root.popup-audio-menu(); return accept; }
+                if (event.text == "c" || event.text == "C") { root.popup-sub-menu(); return accept; }
+                if (event.text == "a" || event.text == "A") { root.popup-aspect-menu(); return accept; }
+                root.popup-close();
+                root.run-shortcut(event.text);
+                return accept;
+            }
+            if (event.text == "?" || event.text == "/") { root.popup-help(); return accept; }
+            if (event.text == Key.Escape) {
+                if (root.fullscreen) { root.toggle-fullscreen(); return accept; }
+                return reject;
+            }
+            if (root.run-shortcut(event.text)) { return accept; }
+            return reject;
+        }
+    }
+
+    // 磁力面板 / 弹出菜单关闭后把键盘焦点还给全局快捷键
+    changed magnet-open => {
+        if (!root.magnet-open) { keys.focus(); }
+    }
+    changed popup-open => {
+        if (!root.popup-open) { keys.focus(); }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+        padding: 0px;
+
+        HorizontalLayout {
+            spacing: 0px;
+            vertical-stretch: 1.0;
+
+            // 视频区域：mpv 子窗口覆盖在这里（满客户区，底部靠可见区域裁剪露出控制栏）
+            Rectangle {
+                horizontal-stretch: 1.0;
+                vertical-stretch: 1.0;
+                background: #0a0c0f;
+
+                // 单击画面播放/暂停，双击切换全屏
+                // （Slint 双击时会先触发两次 clicked，两次暂停/播放抵消，不会误改播放状态）
+                TouchArea {
+                    clicked => { root.video-tap(); }
+                    double-clicked => { root.toggle-fullscreen(); }
+                }
+
+                if (!root.has-video) : Text {
+                    x: (parent.width - self.width) / 2;
+                    y: 0;
+                    width: 72%;
+                    height: parent.height;
+                    text: root.status-text;
+                    color: #7a8494;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            // 播放列表侧栏（全屏时隐藏）
+            if (root.playlist-open && !root.fullscreen) : Rectangle {
+                width: 240px;
+                background: #161920;
+
+                VerticalLayout {
+                    spacing: 0px;
+                    padding: 0px;
+
+                    // 标题栏
+                    Rectangle {
+                        height: 42px;
+                        background: #1c2029;
+
+                        Text {
+                            x: 12px;
+                            y: 0;
+                            height: parent.height;
+                            text: "播放列表 (" + root.items.length + ")";
+                            color: #e8ebf2;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            x: parent.width - self.width - 8px;
+                            y: (parent.height - self.height) / 2;
+                            width: 44px;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: clear-touch.has-hover ? #3a4252 : #2a303c;
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "清空";
+                                color: #c3cad8;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            clear-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.clear-playlist(); }
+                            }
+                        }
+                    }
+
+                    if (root.items.length == 0) : Text {
+                        height: 80px;
+                        text: "还没有视频\n拖拽文件到窗口即可添加";
+                        color: #6f7787;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1.0;
+                        horizontal-stretch: 1.0;
+
+                        VerticalLayout {
+                            spacing: 0px;
+                            for it[idx] in root.items : PlaylistRow {
+                                name: it.name;
+                                active: idx == root.current-index;
+                                clicked => { root.play-index(idx); }
+                                remove-clicked => { root.remove-index(idx); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部控制栏（方案 B：半透明渐变无边框风格；高度需与 main.rs 的 BAR_HEIGHT 一致）
+        if (!root.fullscreen || root.bar-visible) : Rectangle {
+            height: 84px;
+            background: @linear-gradient(180deg, #0e1014b0 0%, #0e1014f2 100%);
+
+            VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1.0;
+                        alignment: center;
+
+                        SeekBar {
+                            value: root.progress;
+                            a-pos: root.ab-a-pos;
+                            b-pos: root.ab-b-pos;
+                            bar-enabled: root.has-video;
+                            seek-pressed(p) => { root.seek-pressed(p); }
+                            seek(v) => { root.seek(v); }
+                        }
+                    }
+
+                    Text {
+                        text: root.time-text;
+                        color: #aab4c4;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    if (root.notice != "") : Text {
+                        text: root.notice;
+                        color: #8abaff;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if (root.stream-status != "") : Text {
+                        text: root.stream-status;
+                        color: #8abaff;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    IconButton { text: "打开"; icon: "folder"; clicked => { root.open-clicked(); } }
+                    IconButton {
+                        text: "磁力";
+                        icon: "magnet";
+                        active: root.magnet-open;
+                        clicked => {
+                            root.speed-menu-open = false;
+                            root.popup-close();
+                            root.magnet-open = !root.magnet-open;
+                            if (root.magnet-open) { root.magnet-status = ""; }
+                        }
+                    }
+                    IconButton { text: "-10s"; icon: "back"; clicked => { root.seek-back(); } }
+                    Rectangle {
+                        width: 52px;
+                        height: 40px;
+                        PlayCircle {
+                            x: 4px;
+                            y: -2px;
+                            is-playing: root.is-playing;
+                            clicked => { root.play-pause(); }
+                        }
+                    }
+                    IconButton { text: "+10s"; icon: "fwd"; clicked => { root.seek-forward(); } }
+                    speed_btn := IconButton {
+                        text: root.speed-text;
+                        icon: "";
+                        active: root.speed-menu-open;
+                        clicked => {
+                            root.popup-close();
+                            root.speed-menu-open = !root.speed-menu-open;
+                            if (root.speed-menu-open) { root.magnet-open = false; }
+                        }
+                    }
+                    IconButton {
+                        text: "循环";
+                        icon: "";
+                        active: root.popup-open && root.popup-tag == "loop";
+                        clicked => {
+                            root.speed-menu-open = false;
+                            root.magnet-open = false;
+                            root.popup-loop-menu();
+                        }
+                    }
+                    IconButton {
+                        text: "音轨";
+                        icon: "";
+                        active: root.popup-open && root.popup-tag == "audio";
+                        clicked => {
+                            root.speed-menu-open = false;
+                            root.magnet-open = false;
+                            root.popup-audio-menu();
+                        }
+                    }
+                    IconButton {
+                        text: "字幕";
+                        icon: "";
+                        active: root.popup-open && root.popup-tag == "sub";
+                        clicked => {
+                            root.speed-menu-open = false;
+                            root.magnet-open = false;
+                            root.popup-sub-menu();
+                        }
+                    }
+                    IconButton { text: "截图"; icon: ""; clicked => { root.screenshot(); } }
+                    if (!root.fullscreen) : IconButton {
+                        text: "列表";
+                        icon: "list";
+                        active: root.playlist-open;
+                        clicked => { root.toggle-playlist(); }
+                    }
+                    IconButton {
+                        text: root.fullscreen ? "退出全屏" : "全屏";
+                        icon: "fs";
+                        clicked => { root.toggle-fullscreen(); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1.0; }
+
+                    IconButton {
+                        text: root.muted ? "已静音" : "静音";
+                        icon: root.muted ? "mute" : "vol";
+                        active: root.muted;
+                        clicked => { root.toggle-mute(); }
+                    }
+
+                    VerticalLayout {
+                        width: 96px;
+                        alignment: center;
+
+                        SeekBar {
+                            value: root.muted ? 0.0 : root.volume / 100.0;
+                            seek(v) => { root.volume-changed(v * 100.0); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 磁力链接输入面板（高度/位置需与 main.rs 的 MAGNET_RESERVE 同步；mpv 画面尺寸不变）
+    if (root.magnet-open) : Rectangle {
+        x: 16px;
+        y: root.height - 204px;
+        width: root.width - 32px;
+        height: 112px;
+        background: #14171df2;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #2c323e;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 4px;
+
+        init => { magnet_input.focus(); }
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 6px;
+
+            Text {
+                text: "粘贴磁力链接后回车或点「播放」，边下边播（缓存于程序目录 cache 文件夹）";
+                color: #8b95a7;
+                font-size: 12px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1.0;
+                    height: 36px;
+                    background: #1c212b;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: magnet_input.has-focus ? #4f8cff : #2c323e;
+
+                    magnet_input := TextInput {
+                        x: 10px;
+                        y: 0;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.magnet-text;
+                        font-size: 13px;
+                        color: #e8ebf2;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => { root.magnet-submit(); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape) { root.magnet-cancel(); return accept; }
+                            return reject;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 72px;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: submit_touch.pressed ? #3a74d8 : (submit_touch.has-hover ? #64a2ff : #4f8cff);
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "播放";
+                        color: #ffffff;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    submit_touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.magnet-submit(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 72px;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: cancel_touch.has-hover ? #2a303c : #232833;
+                    border-width: 1px;
+                    border-color: #2c323e;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "取消";
+                        color: #c3cad8;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    cancel_touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.magnet-cancel(); }
+                    }
+                }
+            }
+
+            if (root.magnet-status != "") : Text {
+                text: root.magnet-status;
+                color: #8abaff;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+    }
+
+    // 倍速菜单：点击菜单外关闭（该 TouchArea 位于菜单下方）
+    if (root.speed-menu-open) : TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        clicked => { root.speed-menu-open = false; }
+    }
+
+    // 倍速选择菜单（坐标/尺寸由 root.speed-menu-* 统一提供，mpv 侧只挖同一矩形孔）
+    if (root.speed-menu-open) : Rectangle {
+        x: root.speed-menu-x;
+        y: root.speed-menu-y;
+        width: root.speed-menu-w;
+        height: root.speed-menu-h;
+        background: #14171de6;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: #2c323e;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 4px;
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            SpeedItem { label: "0.5x"; value: 0.5; active: abs(root.speed - 0.5) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "0.75x"; value: 0.75; active: abs(root.speed - 0.75) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "1x"; value: 1.0; active: abs(root.speed - 1.0) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "1.25x"; value: 1.25; active: abs(root.speed - 1.25) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "1.5x"; value: 1.5; active: abs(root.speed - 1.5) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "2x"; value: 2.0; active: abs(root.speed - 2.0) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "3x"; value: 3.0; active: abs(root.speed - 3.0) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+            SpeedItem { label: "4x"; value: 4.0; active: abs(root.speed - 4.0) < 0.01; picked(v) => { root.speed-selected(v); root.speed-menu-open = false; } }
+        }
+    }
+
+    // 通用弹出菜单：点击菜单外（左键）关闭；菜单本体位于最上层
+    if (root.popup-open) : TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        clicked => { root.popup-close(); }
+    }
+
+    if (root.popup-open) : Rectangle {
+        x: root.popup-x;
+        y: root.popup-y;
+        width: root.popup-width;
+        height: root.popup-height;
+        background: #14171d;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: #2c323e;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 4px;
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            Text {
+                text: root.popup-title;
+                color: #8b95a7;
+                font-size: 12px;
+                height: 26px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            ScrollView {
+                vertical-stretch: 1.0;
+                horizontal-stretch: 1.0;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    for item[i] in root.popup-items : Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: (item_touch.has-hover || i == root.popup-index) ? #2a3140 : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text {
+                                text: item;
+                                color: #e8ebf2;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1.0;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.popup-hints[i];
+                                color: #7e8a9c;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        item_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) { root.popup-index = i; }
+                            }
+                            clicked => { root.popup-pick(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
