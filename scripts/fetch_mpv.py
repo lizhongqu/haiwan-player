@@ -43,6 +43,11 @@ PINNED_ASSET_SHA256 = "1b10409b464f18941b60ed43c64ad0c688e0637cb9b8ac01cc29212db
 # 本仓库用于长期托管上述固定 mpv 压缩包的 Release tag（仅存放依赖包，非软件版本号）。
 MIRROR_RELEASE_TAG = "deps-mpv-2026-12-26-b7b815eabe"
 
+# GitHub Windows runner 等英文环境默认 stdout 编码为 cp1252，直接 print 中文会抛 UnicodeEncodeError。
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 def http_get(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})

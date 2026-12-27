@@ -30,6 +30,11 @@ import fetch_mpv  # noqa: E402
 DLL_NAME = "libmpv-2.dll"
 EXE_NAME = "haiwan-player.exe"
 
+# 英文 Windows / CI 环境 stdout 可能为 cp1252，避免输出中文报错
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 README_TXT = """海湾播放器（Haiwan Player）绿色便携版
 =====================================
 
