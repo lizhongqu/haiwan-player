@@ -8,14 +8,16 @@ use crate::adjust::{
     apply_channel_mode, apply_sub_pos, channel_mode_name, current_spdif_mode, read_eq,
     spdif_prop_value, step_f64_prop,
 };
+use crate::default_app;
 use crate::mpv::Mpv;
 use crate::player::{
-    add_external_subtitle, close_popup, open_files_dialog, show_notice, take_screenshot, toggle_play,
+    add_external_subtitle, close_popup, open_files_dialog, show_notice, stop_magnet_task,
+    stop_playback, take_screenshot, toggle_play,
 };
 use crate::settings::LoopMode;
 use crate::state::{mark_activity, PlayerState, BAR_HEIGHT, PANEL_WIDTH};
-use crate::store::save_history;
-use crate::util::fmt_time;
+use crate::store::{clean_temp_cache, cache_dir, save_history};
+use crate::util::{fmt_size, fmt_time};
 use crate::{win32, AppWindow};
 
 const POPUP_NAV_MAX: usize = 16;
@@ -69,6 +71,10 @@ pub enum MenuAction {
     TogglePlay,
     OpenFile,
     ClearHistory,
+    ToggleDefaultApp,
+    ToggleSingleInstance,
+    StopMagnetTask,
+    CleanMagnetCache,
 }
 
 impl MenuAction {
@@ -117,9 +123,11 @@ impl MenuAction {
                 | MenuAction::SetAspect(_)
                 | MenuAction::AudioDelayStep(_)
                 | MenuAction::AudioDelayReset
-                | MenuAction::EqStep(_, _)
-                | MenuAction::EqReset
-        )
+        | MenuAction::EqStep(_, _)
+        | MenuAction::EqReset
+        | MenuAction::ToggleDefaultApp
+        | MenuAction::ToggleSingleInstance
+    )
     }
 }
 
@@ -487,6 +495,53 @@ fn handle_menu_action(action: MenuAction, app: &AppWindow, st: &mut PlayerState,
             st.history.clear();
             save_history(&st.history);
             show_notice(app, st, "已清除播放历史");
+        }
+        MenuAction::ToggleDefaultApp => {
+            toggle_default_app(app, st);
+            open_context_menu(app, st, px);
+        }
+        MenuAction::ToggleSingleInstance => {
+            st.settings.single_instance = !st.settings.single_instance;
+            st.settings.save();
+            show_notice(
+                app,
+                st,
+                if st.settings.single_instance {
+                    "已开启单窗口模式：双击视频将在本窗口插入播放"
+                } else {
+                    "已关闭单窗口模式：双击视频将打开新窗口"
+                },
+            );
+            open_context_menu(app, st, px);
+        }
+        MenuAction::StopMagnetTask => {
+            let was_streaming = st.streaming;
+            if st.magnet_downloading || was_streaming || st.torrent.is_some() {
+                stop_magnet_task(app, st);
+                if was_streaming {
+                    stop_playback(app, st);
+                }
+                show_notice(app, st, "已停止后台磁力下载（缓存保留，可在侧栏「磁力任务」中继续）");
+            } else {
+                show_notice(app, st, "当前没有磁力任务");
+            }
+        }
+        MenuAction::CleanMagnetCache => {
+            // 只清 cache/ 中未完成任务留下的临时数据；已下完的视频都在 downloads/，绝不被清掉
+            let skip: Vec<String> = st
+                .magnet_tasks
+                .iter()
+                .filter(|t| t.active || t.status == crate::state::MagnetStatus::Paused)
+                .flat_map(|t| [Some(t.hash.clone()), t.cache_dir.clone()])
+                .flatten()
+                .filter(|h| !h.is_empty())
+                .collect();
+            let (n, bytes) = clean_temp_cache(&cache_dir(), &skip);
+            show_notice(
+                app,
+                st,
+                &format!("已清理临时下载缓存：{n} 项，释放 {}（已缓存视频不受影响）", fmt_size(bytes)),
+            );
         }
     }
 }
@@ -1216,7 +1271,36 @@ pub fn open_video_menu(app: &AppWindow, st: &mut PlayerState, x: f32) {
     set_popup(app, st, "画面设置", "video", labels, actions, x);
 }
 
+/// 切换注册到系统「默认应用」候选列表（√ 表示已登记）。
+/// Windows 10/11 强制默认关联需用户在系统设置里确认，注册成功后自动打开系统默认应用页。
+fn toggle_default_app(app: &AppWindow, st: &mut PlayerState) {
+    if default_app::is_registered() {
+        match default_app::disable() {
+            Ok(()) => show_notice(app, st, "已取消默认播放器注册（原默认播放器设置不受影响）"),
+            Err(e) => show_notice(app, st, &format!("取消失败：{e}")),
+        }
+    } else {
+        match default_app::enable() {
+            Ok(()) => {
+                let already_default = default_app::current_mp4_default_progid()
+                    .map(|p| p.contains("HaiwanPlayer"))
+                    .unwrap_or(false);
+                if let Err(e) = default_app::open_system_default_apps() {
+                    show_notice(app, st, &format!("已登记到系统应用列表，但打开设置页失败：{e}"));
+                } else if already_default {
+                    show_notice(app, st, "已登记，且你已是默认视频播放器");
+                } else {
+                    show_notice(app, st, "已加入系统列表！请在打开的系统窗口中选「海湾播放器」并设为默认（Win11 点「设为默认值」）");
+                }
+            }
+            Err(e) => show_notice(app, st, &format!("注册失败：{e}")),
+        }
+    }
+}
+
 pub fn open_context_menu(app: &AppWindow, st: &mut PlayerState, x: f32) {
+    let mark = if default_app::is_registered() { "√ " } else { "    " };
+    let si_mark = if st.settings.single_instance { "√ " } else { "    " };
     let labels = vec![
         "音轨 / 字幕 / 截图…  (B / C / S)".to_string(),
         "音频设置（声道/设备/直通/同步）…".to_string(),
@@ -1227,6 +1311,10 @@ pub fn open_context_menu(app: &AppWindow, st: &mut PlayerState, x: f32) {
         "播放 / 暂停  (空格)".to_string(),
         "打开视频文件…  (O)".to_string(),
         "清除播放历史".to_string(),
+        format!("{mark}设为默认视频播放器"),
+        format!("{si_mark}单窗口模式（双击不开新窗）"),
+        "停止后台磁力下载".to_string(),
+        "清理临时下载缓存".to_string(),
     ];
     let actions = vec![
         MenuAction::MediaMenu,
@@ -1238,6 +1326,10 @@ pub fn open_context_menu(app: &AppWindow, st: &mut PlayerState, x: f32) {
         MenuAction::TogglePlay,
         MenuAction::OpenFile,
         MenuAction::ClearHistory,
+        MenuAction::ToggleDefaultApp,
+        MenuAction::ToggleSingleInstance,
+        MenuAction::StopMagnetTask,
+        MenuAction::CleanMagnetCache,
     ];
     set_popup(app, st, "海湾播放器", "ctx", labels, actions, x);
 }

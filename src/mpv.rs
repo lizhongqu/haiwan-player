@@ -55,6 +55,39 @@ unsafe fn load_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
     Ok(*sym)
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryExW(name: *const u16, file: isize, flags: u32) -> isize;
+}
+
+/// 启动时在后台线程预加载 libmpv-2.dll（100+ MB，冷加载实测约 1.3s），
+/// 让磁盘读取、重定位和静态初始化与窗口首帧渲染并行完成。
+/// 句柄在进程生命周期内保持不释放；随后 Mpv::new 里的 Library::new 命中已加载模块即刻返回。
+pub fn preload_library_async() {
+    let _ = std::thread::Builder::new()
+        .name("mpv-dll-preload".to_string())
+        .spawn(|| {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("libmpv-2.dll"));
+                    candidates.push(dir.join("lib").join("libmpv-2.dll"));
+                }
+            }
+            const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+            for path in &candidates {
+                if path.is_file() {
+                    let w: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+                    if unsafe { LoadLibraryExW(w.as_ptr(), 0, LOAD_WITH_ALTERED_SEARCH_PATH) } != 0 {
+                        return;
+                    }
+                }
+            }
+            let w: Vec<u16> = "libmpv-2.dll".encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { LoadLibraryExW(w.as_ptr(), 0, 0) };
+        });
+}
+
 fn load_library() -> Result<Library, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     // 1) exe 同目录（绿色发布与 cargo target 目录的标准位置，build.rs 会确保开发构建也已就位）
@@ -134,6 +167,17 @@ impl Mpv {
             mpv.set_option("osc", "no")?; // 关闭 mpv 自带界面
             mpv.set_option("input-default-bindings", "no")?;
             mpv.set_option("input-vo-keyboard", "no")?;
+            // 禁止 mpv 自行处理拖入文件，统一由我们的 DropTarget 进播放列表队列
+            mpv.set_option("input-builtin-drag-and-drop", "no")?;
+            mpv.set_option("drag-and-drop", "no")?;
+            // 嵌入模式下严禁 mpv 自行改父窗口尺寸/自动适配缩放：mpv 默认 autofit=60%
+            // 和 auto-window-resize 会在自己的渲染线程里 SetWindowPos 拉大主窗口，
+            // 主线程未跟上重绘时整块客户区（含底栏）会被显示成透明边框。
+            mpv.set_option("autofit", "0")?;
+            mpv.set_option("autofit-smaller", "0%")?;
+            mpv.set_option("autofit-larger", "0%")?;
+            mpv.set_option("auto-window-resize", "no")?;
+            mpv.set_option("snap-window", "no")?;
             mpv.set_option("volume", "80")?;
             mpv.set_option("osd-font", "Microsoft YaHei")?;
             mpv.set_option("osd-font-size", "42")?;

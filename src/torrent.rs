@@ -5,7 +5,7 @@
 //! 不会阻塞 UI。
 
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -19,38 +19,107 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc as tokio_mpsc;
 
-/// 后台引擎发给界面的状态事件
+/// 后台引擎发给界面的状态事件（hash 为 info hash，供侧栏任务列表定位条目）
 pub enum TorrentEvent {
     /// 已解析出种子里的视频文件，开始缓冲下载
-    Resolved { req: u64, title: String, size: u64 },
+    Resolved { req: u64, hash: String, title: String, size: u64, cache_dir: String },
     /// 本地流服务就绪，可以交给 mpv 播放
-    Ready { req: u64, title: String, url: String },
-    /// 下载/缓冲进度（约每 0.5 秒一次）
+    Ready { req: u64, hash: String, title: String, url: String },
+    /// 下载/缓冲进度（约每 0.5 秒一次）；state: 0=校验中 1=下载中 2=暂停 3=错误
     Progress {
         req: u64,
+        hash: String,
         loaded: u64,
         total: u64,
         speed_bps: u64,
+        paused: bool,
+        state: u8,
     },
+    /// 选中视频已 100% 下载完成（网络下载/上传已自动暂停，等待归档到 downloads/）
+    Finished { req: u64, hash: String, file_path: PathBuf },
     /// 失败（链接无效 / 解析超时 / 没有视频文件等）
-    Failed { req: u64, message: String },
+    Failed { req: u64, hash: String, message: String },
+}
+
+/// 把 BEP9 base32 编码的 32 位 btih 解码成 40 位小写十六进制 info hash
+fn base32_btih_to_hex(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut bits = 0u32;
+    let mut out = [0u8; 20];
+    let mut oi = 0;
+    for &c in bytes {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a',
+            b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | (v as u64);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out[oi] = ((acc >> bits) & 0xff) as u8;
+            oi += 1;
+        }
+    }
+    if oi != 20 || bits != 0 {
+        return None;
+    }
+    Some(out.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// 从磁力链接或裸 info hash 中提取 40 位十六进制 hash（小写），兼容 hex 与 base32 btih；提取不到返回空串
+pub fn extract_info_hash(magnet: &str) -> String {
+    let s = magnet.trim();
+    let lower = s.to_ascii_lowercase();
+    if let Some(pos) = lower.find("xt=urn:btih:") {
+        let rest = &lower[pos + "xt=urn:btih:".len()..];
+        let raw: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if raw.len() == 40 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+            return raw;
+        }
+        if raw.len() == 32 {
+            if let Some(h) = base32_btih_to_hex(&raw) {
+                return h;
+            }
+        }
+    }
+    if s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return s.to_ascii_lowercase();
+    }
+    if s.len() == 32 {
+        if let Some(h) = base32_btih_to_hex(&lower) {
+            return h;
+        }
+    }
+    String::new()
 }
 
 enum WorkerMsg {
     Play { req: u64, magnet: String },
+    PauseDownload,
+    ResumeDownload,
     Stop,
 }
 
-/// 正在播放的磁力任务
+/// 正在下载/播放的磁力任务
 struct Active {
     req: u64,
+    hash: String,
     handle: Arc<ManagedTorrent>,
     file_idx: usize,
     file_len: u64,
     server_task: tokio::task::JoinHandle<()>,
-    /// 本次任务的缓存输出目录与缓存根目录（停止时用于清理）
-    out_dir: PathBuf,
-    cache_root: PathBuf,
+    /// 选中视频文件的完整预期路径（用于完成后通知本地文件位置）
+    file_path: PathBuf,
+    /// 选中视频的文件名（兜底查找用）
+    file_name: String,
+    /// 是否已发送过 Finished 事件（只发一次）
+    finished: bool,
 }
 
 /// 主线程持有的引擎句柄
@@ -75,6 +144,7 @@ impl TorrentEngine {
                     Err(e) => {
                         let _ = evt_tx.send(TorrentEvent::Failed {
                             req: 0,
+                            hash: String::new(),
                             message: format!("BT 引擎初始化失败：{e}"),
                         });
                         return;
@@ -100,9 +170,19 @@ impl TorrentEngine {
         });
     }
 
-    /// 停止当前磁力任务（切回本地文件 / 退出时调用）
+    /// 停止当前磁力任务（保留已下载的缓存文件；新任务替换旧任务或手动停止时调用）
     pub fn stop(&self) {
         let _ = self.tx.send(WorkerMsg::Stop);
+    }
+
+    /// 暂停磁力网络下载（本地已缓存部分仍可播放）
+    pub fn pause_download(&self) {
+        let _ = self.tx.send(WorkerMsg::PauseDownload);
+    }
+
+    /// 继续磁力网络下载
+    pub fn resume_download(&self) {
+        let _ = self.tx.send(WorkerMsg::ResumeDownload);
     }
 
     /// 非阻塞取一条事件
@@ -137,10 +217,11 @@ async fn worker_main(
 ) {
     let dir = crate::store::cache_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        let _ = evt_tx.send(TorrentEvent::Failed {
-            req: 0,
-            message: format!("无法创建磁力缓存目录 {}：{e}", dir.display()),
-        });
+            let _ = evt_tx.send(TorrentEvent::Failed {
+                req: 0,
+                hash: String::new(),
+                message: format!("无法创建磁力缓存目录 {}：{e}", dir.display()),
+            });
         return;
     }
     let mut opts = SessionOptions::default();
@@ -159,6 +240,7 @@ async fn worker_main(
         Err(e) => {
             let _ = evt_tx.send(TorrentEvent::Failed {
                 req: 0,
+                hash: String::new(),
                 message: format!("BT 会话创建失败：{e}"),
             });
             return;
@@ -195,21 +277,37 @@ async fn worker_main(
                         let active2 = active.clone();
                         let cur2 = current_req.clone();
                         let evt2 = evt_tx.clone();
-                        let dir2 = dir.clone();
                         pending = Some(tokio::spawn(async move {
                             resolve_and_start(
-                                session2, active2, cur2, evt2, req, magnet, dir2,
+                                session2, active2, cur2, evt2, req, magnet,
                             )
                             .await;
                         }));
                     }
+                    Some(WorkerMsg::PauseDownload) => {
+                        let handle = active.lock().unwrap().as_ref().map(|a| a.handle.clone());
+                        if let Some(h) = handle {
+                            if !h.is_paused() {
+                                let _ = session.pause(&h).await;
+                            }
+                        }
+                    }
+                    Some(WorkerMsg::ResumeDownload) => {
+                        let handle = active.lock().unwrap().as_ref().map(|a| a.handle.clone());
+                        if let Some(h) = handle {
+                            if h.is_paused() {
+                                let _ = session.unpause(&h).await;
+                            }
+                        }
+                    }
                 }
             }
             _ = tick.tick() => {
-                let mut failed: Option<(u64, String)> = None;
+                let mut failed: Option<(u64, String, String)> = None;
+                let mut finished_ev: Option<(u64, String, PathBuf)> = None;
                 {
-                    let guard = active.lock().unwrap();
-                    if let Some(a) = guard.as_ref() {
+                    let mut guard = active.lock().unwrap();
+                    if let Some(a) = guard.as_mut() {
                         let stats = a.handle.stats();
                         if let Some(err) = stats.error.as_deref() {
                             // 任务进入错误态（磁盘满、写入失败等）：立即上报，否则界面会一直停在“缓冲 0%”
@@ -219,7 +317,7 @@ async fn worker_main(
                                 .filter(|l| !l.is_empty())
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            failed = Some((a.req, one));
+                            failed = Some((a.req, a.hash.clone(), one));
                         } else {
                             let loaded = stats
                                 .file_progress
@@ -231,21 +329,53 @@ async fn worker_main(
                                 .as_ref()
                                 .map(|l| (l.download_speed.mbps.max(0.0) * 1024.0 * 1024.0) as u64)
                                 .unwrap_or(0);
+                            let paused = a.handle.is_paused();
+                            let done = a.file_len > 0 && loaded >= a.file_len || stats.finished;
+                            if done && !a.finished {
+                                a.finished = true;
+                                finished_ev = Some((
+                                    a.req,
+                                    a.hash.clone(),
+                                    locate_downloaded_file(&dir, &a.file_path, &a.file_name),
+                                ));
+                            }
+                            // 0=校验中(Initializing) 1=下载中(Live) 2=暂停(Paused) 3=错误
+                            let state = match stats.state {
+                                librqbit::TorrentStatsState::Initializing => 0,
+                                librqbit::TorrentStatsState::Live => 1,
+                                librqbit::TorrentStatsState::Paused => 2,
+                                librqbit::TorrentStatsState::Error => 3,
+                            };
                             let _ = evt_tx.send(TorrentEvent::Progress {
                                 req: a.req,
+                                hash: a.hash.clone(),
                                 loaded,
                                 total: a.file_len,
                                 speed_bps: speed,
+                                paused,
+                                state,
                             });
                         }
                     }
                 }
-                if let Some((req, msg)) = failed {
+                if let Some((req, hash, msg)) = failed {
                     stop_active(&active, &session).await;
                     let _ = evt_tx.send(TorrentEvent::Failed {
                         req,
+                        hash,
                         message: format!("下载失败：{msg}"),
                     });
+                }
+                if let Some((req, hash, path)) = finished_ev {
+                    // 下载完成后立即暂停 BT 任务，停止继续做种上传占带宽；
+                    // 随后由界面停流并归档视频到 downloads/。
+                    let handle = active.lock().unwrap().as_ref().map(|a| a.handle.clone());
+                    if let Some(h) = handle {
+                        if !h.is_paused() {
+                            let _ = session.pause(&h).await;
+                        }
+                    }
+                    let _ = evt_tx.send(TorrentEvent::Finished { req, hash, file_path: path });
                 }
             }
         }
@@ -258,33 +388,49 @@ async fn worker_main(
     stop_active(&active, &session).await;
 }
 
+/// 停止磁力任务并关闭本地流服务：只从 BT 会话移除任务句柄，绝不删除磁盘上的缓存文件，
+/// 以便已下载/未下完的视频保留在 cache/ 中复用与断点续下（清理由用户在菜单里手动触发）。
 async fn stop_active(active: &Arc<Mutex<Option<Active>>>, session: &Arc<Session>) {
     let taken = active.lock().unwrap().take();
     if let Some(a) = taken {
         a.server_task.abort();
         let hash = a.handle.info_hash();
-        let out_dir = a.out_dir.clone();
-        let cache_root = a.cache_root.clone();
-        // 先放掉任务句柄，再让会话删除任务（否则文件仍被占用，Windows 下删不掉）
+        // 先放掉任务句柄，再从会话移除（delete_files=false 保留磁盘文件）
         drop(a);
         let _ = session.delete(TorrentIdOrHash::Hash(hash), false).await;
-        // 清理本次缓存文件，避免缓存目录越积越大（仅删除缓存根目录内的子目录）
-        if out_dir.starts_with(&cache_root) && out_dir != cache_root {
-            for _ in 0..6 {
-                let dir = out_dir.clone();
-                let ok = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir).is_ok())
-                    .await
-                    .unwrap_or(false);
-                if ok || !out_dir.exists() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        }
     }
 }
 
-fn is_video_name(name: &str) -> bool {
+/// 定位下载完成的视频实际路径：优先按预期路径，找不到时在缓存根目录内按文件名兜底查找
+fn locate_downloaded_file(root: &Path, expected: &Path, name: &str) -> PathBuf {
+    if expected.is_file() {
+        return expected.to_path_buf();
+    }
+    fn walk(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+        if depth > 4 {
+            return None;
+        }
+        let entries = std::fs::read_dir(dir).ok()?;
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() && p.file_name().map(|s| s.to_string_lossy() == name).unwrap_or(false) {
+                return Some(p);
+            }
+        }
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if let Some(found) = walk(&p, name, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    walk(root, name, 0).unwrap_or_else(|| expected.to_path_buf())
+}
+
+pub fn is_video_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or("");
     matches!(
@@ -301,12 +447,12 @@ async fn resolve_and_start(
     evt: Sender<TorrentEvent>,
     req: u64,
     magnet: String,
-    cache_root: PathBuf,
 ) {
-    let fail = |msg: String| {
-        let _ = evt.send(TorrentEvent::Failed { req, message: msg });
-    };
     let magnet = magnet.trim().to_string();
+    let hash = extract_info_hash(&magnet);
+    let fail = |msg: String| {
+        let _ = evt.send(TorrentEvent::Failed { req, hash: hash.clone(), message: msg });
+    };
     let valid = magnet.starts_with("magnet:")
         || (magnet.len() == 40 && magnet.chars().all(|c| c.is_ascii_hexdigit()));
     if !valid {
@@ -346,6 +492,10 @@ async fn resolve_and_start(
         return;
     }
     let out_dir = list.output_folder.clone();
+    let cache_dir_name = out_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     // 元数据已经拿到了：直接用它建任务，不再第二次联网解析磁力（更快也更稳）
     let torrent_bytes = list.torrent_bytes.clone();
 
@@ -382,11 +532,15 @@ async fn resolve_and_start(
         .to_string();
     let _ = evt.send(TorrentEvent::Resolved {
         req,
+        hash: hash.clone(),
         title: title.clone(),
         size: file_len,
+        cache_dir: cache_dir_name,
     });
 
-    // 3) 只下载选中的文件
+    // 3) 只下载选中的文件。
+    // 注意 librqbit 的 overwrite 命名有误导：overwrite=true 打开文件用 create(true)+truncate(false)，
+    // 会保留已有数据并哈希校验后续传（实现断点续下）；overwrite=false 反而用 create_new 遇已存在文件直接报错。
     let dl_opts = AddTorrentOptions {
         only_files: Some(vec![file_idx]),
         overwrite: true,
@@ -471,14 +625,17 @@ async fn resolve_and_start(
     });
 
     let wait_handle = handle.clone();
+    let expected_file = out_dir.join(&full_name);
     *active.lock().unwrap() = Some(Active {
         req,
+        hash: hash.clone(),
         handle,
         file_idx,
         file_len,
         server_task,
-        out_dir,
-        cache_root,
+        file_path: expected_file,
+        file_name: title.clone(),
+        finished: false,
     });
 
     // 5) 起播缓冲门槛：等前若干 MB（5%，1MB~8MB 之间）到位再交给 mpv，
@@ -504,7 +661,7 @@ async fn resolve_and_start(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let _ = evt.send(TorrentEvent::Ready { req, title, url });
+    let _ = evt.send(TorrentEvent::Ready { req, hash, title, url });
 }
 
 /// 解析 `Range: bytes=a-b` 请求头（闭区间）
@@ -625,7 +782,7 @@ async fn serve_conn(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_video_name, parse_range};
+    use super::{extract_info_hash, is_video_name, locate_downloaded_file, parse_range};
 
     #[test]
     fn http_range_cases() {
@@ -642,10 +799,45 @@ mod tests {
     }
 
     #[test]
+    fn extract_info_hash_supports_magnet_and_bare() {
+        let h = "209c8226b299b308beaf2b9cd3fb49212dbd13ec";
+        assert_eq!(extract_info_hash(&format!("magnet:?xt=urn:btih:{h}&dn=Tears")), h);
+        assert_eq!(extract_info_hash(&h.to_uppercase()), h);
+        assert!(extract_info_hash("magnet:?dn=no-hash").is_empty());
+
+        // BEP9 base32 btih 应与对应 hex hash 归一化为同一结果
+        let b32 = "ECOIEJVSTGZQRPVPFOONH62JEEW32E7M";
+        assert_eq!(extract_info_hash(&format!("magnet:?xt=urn:btih:{b32}&dn=Tears")), h);
+        assert_eq!(extract_info_hash(&b32.to_lowercase()), h);
+    }
+
+    #[test]
     fn video_ext_detection() {
         assert!(is_video_name("Movie.MKV"));
         assert!(is_video_name("a.b.c.mp4"));
         assert!(!is_video_name("subtitle.srt"));
         assert!(!is_video_name("noext"));
+    }
+
+    #[test]
+    fn locate_completed_file_prefers_expected_then_searches() {
+        let base = std::path::PathBuf::from("target")
+            .join("unit-test-tmp")
+            .join(format!("locate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("pack")).unwrap();
+        std::fs::write(base.join("pack").join("movie.mp4"), b"x").unwrap();
+
+        // 预期路径正确时直接命中
+        let exp = base.join("pack").join("movie.mp4");
+        assert_eq!(locate_downloaded_file(&base, &exp, "movie.mp4"), exp);
+
+        // 预期目录算偏时按文件名兜底找到
+        let wrong = base.join("other").join("movie.mp4");
+        assert_eq!(
+            locate_downloaded_file(&base, &wrong, "movie.mp4"),
+            base.join("pack").join("movie.mp4")
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

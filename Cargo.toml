@@ -10,7 +10,7 @@ repository = "https://github.com/lizhongqu/haiwan-player"
 [dependencies]
 # 只启用软件渲染器：视频由 libmpv 子窗口独立绘制，Slint 只画控制栏/菜单；
 # 避免 femtovg 的 OpenGL 上下文在部分显卡/驱动或 DWM 状态下失效导致界面不绘制
-slint = { version = "1.19", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030", "system-tray", "image-default-formats"] }
 libloading = "0.9"
 rfd = "0.18"
 # 磁力链接播放：纯 Rust BT 引擎（默认特性含 reqwest default-tls / schannel）

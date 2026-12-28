@@ -28,6 +28,11 @@ pub const SW_HIDE: i32 = 0;
 pub const SW_SHOW: i32 = 5;
 pub const SWP_NOZORDER: u32 = 0x0004;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const SWP_NOSIZE: u32 = 0x0001;
+
+pub const RDW_INVALIDATE: u32 = 0x0001;
+pub const RDW_ERASE: u32 = 0x0004;
+pub const RDW_ALLCHILDREN: u32 = 0x0080;
 
 pub const IMAGE_ICON: u32 = 1;
 pub const WM_SETICON: u32 = 0x0080;
@@ -43,6 +48,7 @@ const GWLP_WNDPROC: i32 = -4;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_RBUTTONUP: u32 = 0x0205;
+const WM_ERASEBKGND: u32 = 0x0014;
 
 #[link(name = "user32")]
 extern "system" {
@@ -62,6 +68,7 @@ extern "system" {
         flags: u32,
     ) -> i32;
     pub fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    pub fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     pub fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     pub fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     pub fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
@@ -77,6 +84,13 @@ extern "system" {
     ) -> isize;
     pub fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn SetWindowRgn(hwnd: Hwnd, rgn: Hrgn, redraw: i32) -> i32;
+    pub fn GetWindowRgn(hwnd: Hwnd, rgn: Hrgn) -> i32;
+    pub fn IsWindow(hwnd: Hwnd) -> i32;
+    pub fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    pub fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
+    pub fn RedrawWindow(hwnd: Hwnd, rect: *const Rect, rgn: Hrgn, flags: u32) -> i32;
+    pub fn GetParent(hwnd: Hwnd) -> Hwnd;
+    pub fn ClientToScreen(hwnd: Hwnd, pt: *mut Point) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -84,6 +98,7 @@ extern "system" {
     fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> Hrgn;
     fn CombineRgn(dst: Hrgn, src1: Hrgn, src2: Hrgn, mode: i32) -> i32;
     fn DeleteObject(obj: Hrgn) -> i32;
+    fn CreateSolidBrush(colorref: u32) -> isize;
 }
 
 #[link(name = "user32")]
@@ -100,6 +115,7 @@ extern "system" {
     ) -> isize;
     fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
+    fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
 }
 
 #[repr(C)]
@@ -382,6 +398,20 @@ unsafe extern "system" fn drop_wndproc(hwnd: Hwnd, msg: u32, wparam: usize, lpar
         return 0;
     }
 
+    // winit 窗口类 hbrBackground=0：启动 mpv 阻塞 UI 线程时若收到擦背景消息，
+    // 默认擦除会把客户区抹成透明（只剩窗口边框）。这里直接用 Slint 背景色填满兜底。
+    if msg == WM_ERASEBKGND {
+        let mut rc = Rect::default();
+        if GetClientRect(hwnd, &mut rc) != 0 {
+            let brush = CreateSolidBrush(0x001A1614); // COLORREF 为 0x00BBGGRR，对应 #14161a
+            if brush != 0 {
+                FillRect(wparam as isize, &rc, brush);
+                DeleteObject(brush);
+            }
+        }
+        return 1;
+    }
+
     // 右键按下/抬起成对吞掉，不让 winit/Slint 看到半次右键（否则右键保持按下态，后续左键手势错乱）
     if msg == WM_RBUTTONDOWN {
         return 0;
@@ -468,34 +498,73 @@ pub fn take_dropped_files() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// 把 mpv 子窗口的底部 `clip_px` 物理像素从可见区域裁掉，露出下面 Slint 画的
-/// 控制栏 / 倍速菜单。子窗口尺寸始终不变，所以 mpv 不会重新排版画面、不会缩放跳动。
-/// `clip_px == 0` 时恢复完整可见区域。`w`、`h` 为子窗口当前尺寸（与父客户区一致）。
-/// 裁剪 mpv 子窗口可见区域：保留 `[0, h - clip_px)`（clip_px<=0 时全高保留），
-/// 再额外挖掉 hole 指定的物理像素矩形（用于只让出弹出菜单自身那一小块，不遮周围画面）。
-pub fn set_window_clip(hwnd: Hwnd, w: i32, h: i32, clip_px: i32, hole: Option<(i32, i32, i32, i32)>) {
+/// 构造 mpv 子窗口的可见区域：`[0, w) x [0, h)` 减去所有 holes（物理像素矩形）。
+/// holes 用于让出控制栏/磁力面板/弹出菜单，子窗口本身尺寸在全屏下保持恒定，避免画面缩放抖动。
+unsafe fn build_clip_rgn(w: i32, h: i32, holes: &[(i32, i32, i32, i32)]) -> isize {
+    let rgn = CreateRectRgn(0, 0, w.max(0), h.max(0));
+    if rgn == 0 {
+        return 0;
+    }
+    for &(mut x0, mut y0, mut x1, mut y1) in holes {
+        x0 = x0.clamp(0, w);
+        x1 = x1.clamp(0, w);
+        y0 = y0.clamp(0, h);
+        y1 = y1.clamp(0, h);
+        if x1 > x0 && y1 > y0 {
+            let hr = CreateRectRgn(x0, y0, x1, y1);
+            if hr != 0 {
+                CombineRgn(rgn, rgn, hr, 4); // 4 = RGN_DIFF
+                DeleteObject(hr);
+            }
+        }
+    }
+    rgn
+}
+
+/// 给 mpv 子窗口设置可见区域：整个 `[0, w) x [0, h)`，再挖掉 holes 指定的物理像素矩形。
+pub fn set_window_clip(hwnd: Hwnd, w: i32, h: i32, holes: &[(i32, i32, i32, i32)]) {
     unsafe {
-        let bottom = if clip_px <= 0 { h } else if clip_px >= h { 0 } else { h - clip_px };
-        let rgn = CreateRectRgn(0, 0, w, bottom.max(0));
+        let rgn = build_clip_rgn(w, h, holes);
         if rgn == 0 {
             return;
-        }
-        if let Some((mut x0, mut y0, mut x1, mut y1)) = hole {
-            x0 = x0.clamp(0, w);
-            x1 = x1.clamp(0, w);
-            y0 = y0.clamp(0, h);
-            y1 = y1.clamp(0, h);
-            if x1 > x0 && y1 > y0 {
-                let hr = CreateRectRgn(x0, y0, x1, y1);
-                if hr != 0 {
-                    CombineRgn(rgn, rgn, hr, 4); // 4 = RGN_DIFF
-                    DeleteObject(hr);
-                }
-            }
         }
         if SetWindowRgn(hwnd, rgn, 1) == 0 {
             // SetWindowRgn 成功时接管区域句柄；失败时才需要自己释放
             DeleteObject(rgn);
         }
+    }
+}
+
+/// 校验子窗口当前可见区域是否精确等于 `[0, w) x [0, h)` 减去 holes 的结果。
+/// 用于发现外部（mpv/驱动）悄悄重置 SetWindowRgn 的情况并自愈，同时避免无变化时重复 SetWindowRgn 引起闪烁。
+pub fn window_rgn_matches(hwnd: Hwnd, w: i32, h: i32, holes: &[(i32, i32, i32, i32)]) -> bool {
+    unsafe {
+        let expected = build_clip_rgn(w, h, holes);
+        if expected == 0 {
+            return true;
+        }
+        let actual = CreateRectRgn(0, 0, 0, 0);
+        if actual == 0 {
+            DeleteObject(expected);
+            return true;
+        }
+        let ok = if GetWindowRgn(hwnd, actual) > 0 {
+            let diff = CreateRectRgn(0, 0, 0, 0);
+            let same = if diff != 0 {
+                // RGN_XOR 为空（NULLREGION=1）说明两个区域完全一致
+                CombineRgn(diff, expected, actual, 3) == 1
+            } else {
+                false
+            };
+            if diff != 0 {
+                DeleteObject(diff);
+            }
+            same
+        } else {
+            false
+        };
+        DeleteObject(actual);
+        DeleteObject(expected);
+        ok
     }
 }

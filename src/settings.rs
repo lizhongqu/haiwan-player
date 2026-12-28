@@ -125,6 +125,8 @@ pub struct Settings {
     pub audio_device: String,
     /// 播放列表侧栏是否展开（界面偏好）
     pub playlist_open: bool,
+    /// 单窗口模式：双击视频复用已打开的播放器窗口（默认开启）
+    pub single_instance: bool,
 }
 
 impl Default for Settings {
@@ -148,6 +150,7 @@ impl Default for Settings {
             audio_spdif: String::new(),
             audio_device: "auto".into(),
             playlist_open: false,
+            single_instance: true,
         }
     }
 }
@@ -191,6 +194,7 @@ impl Settings {
                 "audio_spdif" => s.audio_spdif = norm_spdif(v),
                 "audio_device" => if !v.is_empty() { s.audio_device = v.to_string(); },
                 "playlist_open" => s.playlist_open = parse_bool(v),
+                "single_instance" => s.single_instance = parse_bool(v),
                 _ => {}
             }
         }
@@ -217,12 +221,13 @@ impl Settings {
              channel_mode={}\n\
              audio_spdif={}\n\
              audio_device={}\n\
-             playlist_open={}\n",
+             playlist_open={}\n\
+             single_instance={}\n",
             self.volume, fmt_bool(self.muted), self.speed, self.aspect,
             self.sub_scale, self.sub_delay, self.sub_pos_offset, self.audio_delay,
             self.brightness, self.contrast, self.saturation, self.video_rotate,
             fmt_bool(self.deinterlace), self.channel_mode, self.audio_spdif, self.audio_device,
-            fmt_bool(self.playlist_open),
+            fmt_bool(self.playlist_open), fmt_bool(self.single_instance),
         )
     }
 
@@ -323,6 +328,7 @@ mod tests {
         s.audio_spdif = "ac3,eac3,dts".into();
         s.audio_device = "wasapi/xxx".into();
         s.playlist_open = true;
+        s.single_instance = false;
         let text = s.to_text();
         assert_eq!(Settings::from_text(&text), s);
     }
@@ -334,6 +340,7 @@ mod tests {
         assert_eq!(s.volume, 80.0);
         assert_eq!(s.speed, 1.0);
         assert!(!s.muted);
+        assert!(s.single_instance);
     }
 
     #[test]

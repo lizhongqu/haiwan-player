@@ -5,6 +5,14 @@ export struct PlaylistItem {
     name: string,
 }
 
+// 磁力任务条目（下载中/已缓存常驻侧栏，进度与状态由 Rust 侧刷新）
+export struct MagnetTaskItem {
+    name: string,
+    status: string,
+    progress: float,
+    active: bool,
+}
+
 // 进度条 / 音量条：点击或拖动松手后触发 seek(0..1)
 component SeekBar inherits Rectangle {
     in property <float> value: 0.0;
@@ -306,6 +314,86 @@ component PlaylistRow inherits Rectangle {
     }
 }
 
+// 磁力任务条目（下载进度/速度/状态常驻显示，点击可直接切回放）
+component MagnetRow inherits Rectangle {
+    in property <string> name;
+    in property <string> status;
+    in property <float> progress;
+    in property <bool> active: false;
+    callback clicked;
+    callback remove-clicked;
+
+    height: 54px;
+    background: root.active ? #26344d : (row-touch.has-hover ? #1e222c : transparent);
+
+    row-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 12px;
+        y: 4px;
+        width: parent.width - 46px;
+        height: 20px;
+        text: root.name;
+        color: root.active ? #ffffff : #c3cad8;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: 12px;
+        y: 24px;
+        width: parent.width - 46px;
+        height: 16px;
+        text: root.status;
+        color: #8abaff;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 12px;
+        y: 48px;
+        width: parent.width - 46px;
+        height: 2px;
+        background: #303744;
+
+        Rectangle {
+            width: parent.width * clamp(root.progress, 0.0, 1.0);
+            height: 100%;
+            background: #5b9dff;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 34px;
+        y: (parent.height - self.height) / 2;
+        width: 24px;
+        height: 24px;
+        border-radius: 4px;
+        background: del-touch.has-hover ? #3a4252 : transparent;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "×";
+            color: #8a92a3;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        del-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.remove-clicked(); }
+        }
+    }
+}
+
 // 倍速菜单项
 component SpeedItem inherits Rectangle {
     in property <string> label;
@@ -344,6 +432,176 @@ component SpeedItem inherits Rectangle {
     }
 }
 
+// 播放列表侧栏内容：窗口模式为内联 240px 侧栏，全屏模式复用为带边框的上浮面板
+component PlaylistPanel inherits Rectangle {
+    in property <[PlaylistItem]> items;
+    in property <[MagnetTaskItem]> magnet-items;
+    in property <int> current-index: -1;
+    in property <bool> magnet-list-open: true;
+    in property <bool> show-close: false;
+    callback close-clicked();
+    callback clear-playlist();
+    callback play-index(int);
+    callback remove-index(int);
+    callback toggle-magnet-list();
+    callback play-magnet-index(int);
+    callback remove-magnet-index(int);
+
+    background: #161920;
+
+    VerticalLayout {
+        spacing: 0px;
+        padding: 0px;
+
+        // 标题栏
+        Rectangle {
+            height: 42px;
+            background: #1c2029;
+
+            Text {
+                x: 12px;
+                y: 0;
+                height: parent.height;
+                text: "播放列表 (" + root.items.length + ")";
+                color: #e8ebf2;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+
+            if (root.show-close) : Rectangle {
+                x: parent.width - 84px;
+                y: (parent.height - self.height) / 2;
+                width: 26px;
+                height: 26px;
+                border-radius: 4px;
+                background: close-touch.has-hover ? #3a4252 : transparent;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "×";
+                    color: #c3cad8;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close-clicked(); }
+                }
+            }
+
+            Rectangle {
+                x: parent.width - self.width - 8px;
+                y: (parent.height - self.height) / 2;
+                width: 44px;
+                height: 26px;
+                border-radius: 4px;
+                background: clear-touch.has-hover ? #3a4252 : #2a303c;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "清空";
+                    color: #c3cad8;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                clear-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clear-playlist(); }
+                }
+            }
+        }
+
+        if (root.items.length == 0) : Text {
+            height: 80px;
+            text: "还没有视频\n拖拽文件到窗口即可添加";
+            color: #6f7787;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        ScrollView {
+            vertical-stretch: 1.0;
+            horizontal-stretch: 1.0;
+
+            VerticalLayout {
+                spacing: 0px;
+                for it[idx] in root.items : PlaylistRow {
+                    name: it.name;
+                    active: idx == root.current-index;
+                    clicked => { root.play-index(idx); }
+                    remove-clicked => { root.remove-index(idx); }
+                }
+            }
+        }
+
+        // 磁力任务分区：下载中/已缓存常驻可找回，单条删除不影响其它视频
+        Rectangle {
+            height: root.magnet-list-open && root.magnet-items.length > 0
+                ? min(254px, 34px + root.magnet-items.length * 54px) : 34px;
+            background: #13161d;
+
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                Rectangle {
+                    height: 34px;
+                    background: #1c2029;
+
+                    Text {
+                        x: 12px;
+                        y: 0;
+                        height: parent.height;
+                        text: "磁力任务 (" + root.magnet-items.length + ")";
+                        color: #e8ebf2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        x: parent.width - 28px;
+                        y: 0;
+                        width: 20px;
+                        height: parent.height;
+                        text: root.magnet-list-open ? "▾" : "▸";
+                        color: #8b95a7;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    toggle-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-magnet-list(); }
+                    }
+                }
+
+                if (root.magnet-list-open) : ScrollView {
+                    VerticalLayout {
+                        spacing: 0px;
+                        for it[idx] in root.magnet-items : MagnetRow {
+                            name: it.name;
+                            status: it.status;
+                            progress: it.progress;
+                            active: it.active;
+                            clicked => { root.play-magnet-index(idx); }
+                            remove-clicked => { root.remove-magnet-index(idx); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: root.window-title;
     // 不在这里写死 width/height：固定值会让 Slint 布局忽略 winit 的尺寸变化，
@@ -366,8 +624,16 @@ export component AppWindow inherits Window {
     // 全屏时控制栏是否显示（由 Rust 按“3 秒无操作自动隐藏”驱动；窗口模式下恒显示）
     in-out property <bool> bar-visible: true;
     in-out property <bool> playlist-open: false;
+    // 全屏浮动播放列表矩形（逻辑像素，由 Rust 与 mpv 子窗口挖孔共用同一组坐标）
+    in-out property <float> fs-playlist-x: 0;
+    in-out property <float> fs-playlist-y: 0;
+    in-out property <float> fs-playlist-w: 268;
+    in-out property <float> fs-playlist-h: 400;
     in-out property <[PlaylistItem]> items: [];
     in-out property <int> current-index: -1;
+    // 磁力任务列表（与播放列表平行，切走本地视频也不消失）
+    in-out property <[MagnetTaskItem]> magnet-items: [];
+    in-out property <bool> magnet-list-open: true;
     // 倍速菜单是否展开（展开时只挖菜单自身矩形孔露出，mpv 尺寸不变）
     in-out property <bool> speed-menu-open: false;
     out property <length> speed-menu-x: clamp(330px, 8px, root.width - 148px);
@@ -414,6 +680,9 @@ export component AppWindow inherits Window {
     callback play-index(int);
     callback remove-index(int);
     callback clear-playlist();
+    callback play-magnet-index(int);
+    callback remove-magnet-index(int);
+    callback toggle-magnet-list();
     callback prev-item();
     callback next-item();
     callback user-activity();
@@ -525,7 +794,12 @@ export component AppWindow inherits Window {
         if (!root.popup-open) { keys.focus(); }
     }
 
+    // 显式铺满窗口：断开 root.layoutinfo-h 与全屏遮罩 height 之间的绑定循环
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         spacing: 0px;
         padding: 0px;
 
@@ -560,80 +834,19 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 播放列表侧栏（全屏时隐藏）
-            if (root.playlist-open && !root.fullscreen) : Rectangle {
+            // 播放列表侧栏（窗口模式内联占位，全屏模式改由上层浮动面板呈现，不挤压画面）
+            if (root.playlist-open && !root.fullscreen) : PlaylistPanel {
                 width: 240px;
-                background: #161920;
-
-                VerticalLayout {
-                    spacing: 0px;
-                    padding: 0px;
-
-                    // 标题栏
-                    Rectangle {
-                        height: 42px;
-                        background: #1c2029;
-
-                        Text {
-                            x: 12px;
-                            y: 0;
-                            height: parent.height;
-                            text: "播放列表 (" + root.items.length + ")";
-                            color: #e8ebf2;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                        }
-
-                        Rectangle {
-                            x: parent.width - self.width - 8px;
-                            y: (parent.height - self.height) / 2;
-                            width: 44px;
-                            height: 26px;
-                            border-radius: 4px;
-                            background: clear-touch.has-hover ? #3a4252 : #2a303c;
-
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: "清空";
-                                color: #c3cad8;
-                                font-size: 12px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            clear-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.clear-playlist(); }
-                            }
-                        }
-                    }
-
-                    if (root.items.length == 0) : Text {
-                        height: 80px;
-                        text: "还没有视频\n拖拽文件到窗口即可添加";
-                        color: #6f7787;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
-
-                    ScrollView {
-                        vertical-stretch: 1.0;
-                        horizontal-stretch: 1.0;
-
-                        VerticalLayout {
-                            spacing: 0px;
-                            for it[idx] in root.items : PlaylistRow {
-                                name: it.name;
-                                active: idx == root.current-index;
-                                clicked => { root.play-index(idx); }
-                                remove-clicked => { root.remove-index(idx); }
-                            }
-                        }
-                    }
-                }
+                items <=> root.items;
+                magnet-items <=> root.magnet-items;
+                current-index: root.current-index;
+                magnet-list-open: root.magnet-list-open;
+                clear-playlist => { root.clear-playlist(); }
+                play-index(i) => { root.play-index(i); }
+                remove-index(i) => { root.remove-index(i); }
+                toggle-magnet-list => { root.toggle-magnet-list(); }
+                play-magnet-index(i) => { root.play-magnet-index(i); }
+                remove-magnet-index(i) => { root.remove-magnet-index(i); }
             }
         }
 
@@ -726,7 +939,8 @@ export component AppWindow inherits Window {
                             if (root.speed-menu-open) { root.magnet-open = false; }
                         }
                     }
-                    IconButton {
+                    // 窄窗口下次要按钮收进右键总菜单与快捷键，避免挤出右侧静音/音量
+                    if (root.width >= 1160px) : IconButton {
                         text: "循环";
                         icon: "";
                         active: root.popup-open && root.popup-tag == "loop";
@@ -736,7 +950,7 @@ export component AppWindow inherits Window {
                             root.popup-loop-menu();
                         }
                     }
-                    IconButton {
+                    if (root.width >= 1160px) : IconButton {
                         text: "音轨";
                         icon: "";
                         active: root.popup-open && root.popup-tag == "audio";
@@ -746,7 +960,7 @@ export component AppWindow inherits Window {
                             root.popup-audio-menu();
                         }
                     }
-                    IconButton {
+                    if (root.width >= 1160px) : IconButton {
                         text: "字幕";
                         icon: "";
                         active: root.popup-open && root.popup-tag == "sub";
@@ -756,8 +970,8 @@ export component AppWindow inherits Window {
                             root.popup-sub-menu();
                         }
                     }
-                    IconButton { text: "截图"; icon: ""; clicked => { root.screenshot(); } }
-                    if (!root.fullscreen) : IconButton {
+                    if (root.width >= 1160px) : IconButton { text: "截图"; icon: ""; clicked => { root.screenshot(); } }
+                    IconButton {
                         text: "列表";
                         icon: "list";
                         active: root.playlist-open;
@@ -790,6 +1004,43 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // 全屏浮动列表展开时，点击面板外的视频区先收起列表，不误触发暂停；底栏按钮区域不受遮罩影响
+    if (root.fullscreen && root.playlist-open) : TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: root.height - 84px;
+        clicked => { root.toggle-playlist(); }
+    }
+
+    // 全屏浮动播放列表：覆盖在视频之上（mpv 区域只挖对应孔，窗口尺寸恒定不挤压分辨率）
+    if (root.fullscreen && root.playlist-open) : PlaylistPanel {
+        x: root.fs-playlist-x * 1px;
+        y: root.fs-playlist-y * 1px;
+        width: root.fs-playlist-w * 1px;
+        height: root.fs-playlist-h * 1px;
+        background: #14171df2;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #2c323e;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 4px;
+        clip: true;
+        show-close: true;
+        items <=> root.items;
+        magnet-items <=> root.magnet-items;
+        current-index: root.current-index;
+        magnet-list-open: root.magnet-list-open;
+        close-clicked => { root.toggle-playlist(); }
+        clear-playlist => { root.clear-playlist(); }
+        play-index(i) => { root.play-index(i); }
+        remove-index(i) => { root.remove-index(i); }
+        toggle-magnet-list => { root.toggle-magnet-list(); }
+        play-magnet-index(i) => { root.play-magnet-index(i); }
+        remove-magnet-index(i) => { root.remove-magnet-index(i); }
     }
 
     // 磁力链接输入面板（高度/位置需与 main.rs 的 MAGNET_RESERVE 同步；mpv 画面尺寸不变）
