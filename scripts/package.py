@@ -4,6 +4,7 @@
 - dist/haiwan-player.exe          可直接双击运行的程序
 - dist/libmpv-2.dll               随附的 libmpv 内核
 - dist/LICENSE.txt                GPL-3.0 许可证全文（对应仓库 LICENSE）
+- dist/NOTICE.txt                 本项目版权与许可声明（对应仓库 NOTICE）
 - dist/THIRD-PARTY-NOTICES.txt    第三方开源组件许可与源码获取说明
 - dist/THIRD-PARTY-LICENSES.txt   全部 Rust 依赖的许可证/NOTICE 原文汇总
 - dist/haiwan-player-<version>-windows-x86_64.zip
@@ -318,6 +319,10 @@ def main() -> int:
         raise SystemExit(f"找不到许可证文件：{license_path}")
     license_bytes = license_path.read_bytes()
     (dist / "LICENSE.txt").write_bytes(license_bytes)
+    notice_path = ROOT / "NOTICE"
+    notice_bytes = notice_path.read_bytes() if notice_path.is_file() else b""
+    if notice_bytes:
+        (dist / "NOTICE.txt").write_bytes(notice_bytes)
 
     notices_txt = third_party_notices()
     (dist / "THIRD-PARTY-NOTICES.txt").write_text(notices_txt, encoding="utf-8-sig")
@@ -338,6 +343,8 @@ def main() -> int:
             zf.write(out_dll, arcname=f"haiwan-player/{DLL_NAME}")
             zf.writestr("haiwan-player/README.txt", README_TXT.encode("utf-8-sig"))
             zf.writestr("haiwan-player/LICENSE.txt", license_bytes)
+            if notice_bytes:
+                zf.writestr("haiwan-player/NOTICE.txt", notice_bytes)
             zf.writestr("haiwan-player/THIRD-PARTY-NOTICES.txt", notices_txt.encode("utf-8-sig"))
             zf.writestr("haiwan-player/THIRD-PARTY-LICENSES.txt", licenses_txt.encode("utf-8-sig"))
         with zipfile.ZipFile(zip_path, "r") as zf:

@@ -140,7 +140,7 @@
    ```
 
    - 编译 `cargo build --release`，把 `libmpv-2.dll` 复制到 `target/release/`（`build.rs` 也做了这件事，直接 `cargo run --release` 同样能跑）。
-   - 输出 `dist/haiwan-player.exe`、`dist/libmpv-2.dll`、`dist/README.txt`、`dist/LICENSE.txt`（GPL-3.0 全文与本项目版权声明）、`dist/THIRD-PARTY-NOTICES.txt`（第三方许可与源码获取说明）、`dist/THIRD-PARTY-LICENSES.txt`（按 `Cargo.lock` 自动汇总全部 crates.io 依赖的许可证与 NOTICE 原文，含缺文件的 librqbit 等 Apache-2.0 组件），以及可直接上传 GitHub Releases 的 `dist/haiwan-player-<version>-windows-x86_64.zip`（自动 `testzip()` 校验，zip 内顶层为 `haiwan-player/` 目录，上述许可文件均已打入包内）。
+   - 输出 `dist/haiwan-player.exe`、`dist/libmpv-2.dll`、`dist/README.txt`、`dist/LICENSE.txt`（GPL-3.0 全文）、`dist/NOTICE.txt`（本项目版权与许可声明）、`dist/THIRD-PARTY-NOTICES.txt`（第三方许可与源码获取说明）、`dist/THIRD-PARTY-LICENSES.txt`（按 `Cargo.lock` 自动汇总全部 crates.io 依赖的许可证与 NOTICE 原文，含缺文件的 librqbit 等 Apache-2.0 组件），以及可直接上传 GitHub Releases 的 `dist/haiwan-player-<version>-windows-x86_64.zip`（自动 `testzip()` 校验，zip 内顶层为 `haiwan-player/` 目录，上述许可文件均已打入包内）。
 
 3. **单元测试与实机回归**：
 
@@ -225,6 +225,8 @@ build.bat         一键编译 release 并打包到 dist/
 ### 本项目许可
 
 海湾播放器的源代码以 **[GPL-3.0-only](LICENSE)** 发布（仅 GPL 第 3 版，不含“或更高版本”选项）。你可以自由使用、复制、修改和分发本项目，但必须遵守 GPL-3.0 条款，包括：分发修改版或基于本项目的衍生作品时，同样以 GPL-3.0 授权并公开对应的完整源代码，保留版权与许可声明。
+
+版权声明见仓库根目录 `NOTICE`（`Copyright (C) 2026 Haiwan Player contributors`）；`LICENSE` 保持 GPL-3.0 原文逐字不变，便于工具与平台自动识别。
 
 选择 GPL-3.0-only 的原因：
 1. **与播放内核许可一致**：`scripts/fetch_mpv.py` 默认获取的标准版 mpv（`zhongfly/mpv-winbuild` 的 `mpv-dev-x86_64` 包）包含 GPL 许可的编解码组件（如 x264 等），随 zip 分发该 DLL 时衍生/组合作品需满足 GPL 开源与源码提供要求。
