@@ -5,6 +5,7 @@
 - dist/libmpv-2.dll               随附的 libmpv 内核
 - dist/LICENSE.txt                GPL-3.0 许可证全文（对应仓库 LICENSE）
 - dist/THIRD-PARTY-NOTICES.txt    第三方开源组件许可与源码获取说明
+- dist/THIRD-PARTY-LICENSES.txt   全部 Rust 依赖的许可证/NOTICE 原文汇总
 - dist/haiwan-player-<version>-windows-x86_64.zip
                                   可直接上传 GitHub Releases 的解压即用压缩包
 
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -29,6 +31,7 @@ import fetch_mpv  # noqa: E402
 
 DLL_NAME = "libmpv-2.dll"
 EXE_NAME = "haiwan-player.exe"
+LICENSES_DIR = Path(__file__).resolve().parent / "licenses"
 
 # 英文 Windows / CI 环境 stdout 可能为 cp1252，避免输出中文报错
 for _stream in (sys.stdout, sys.stderr):
@@ -70,7 +73,7 @@ README_TXT = """海湾播放器（Haiwan Player）绿色便携版
    公网 IP 对做种节点可见，详情见仓库 README.md「磁力功能说明与免责声明」。
 7. 本软件以 GPL-3.0-only 开源发布（见 LICENSE.txt），完整源代码与使用说明：
    https://github.com/lizhongqu/haiwan-player
-   第三方组件许可说明见 THIRD-PARTY-NOTICES.txt。
+   第三方组件许可说明见 THIRD-PARTY-NOTICES.txt，全部依赖许可原文见 THIRD-PARTY-LICENSES.txt。
    如需把数据放到别处，可设置环境变量 HAIWAN_HOME 指定根目录。
 """
 
@@ -159,7 +162,115 @@ def third_party_notices() -> str:
 
 商标与第三方关系声明：本项目与 mpv、FFmpeg、Slint、Blender Foundation 官方均无隶属关系。
 测试与演示素材《Big Buck Bunny》版权归 Blender Foundation 所有，按 CC BY 3.0 使用。
+
+随包附带的 THIRD-PARTY-LICENSES.txt 汇总了 Cargo.lock 中全部 crates.io 依赖（含传递依赖）
+的许可证与 NOTICE 原文；本项目未修改任何依赖源码。
 """
+
+
+def _crate_spdx(crate_dir: Path | None) -> str:
+    if crate_dir is None:
+        return ""
+    toml = crate_dir / "Cargo.toml"
+    if not toml.is_file():
+        return ""
+    try:
+        m = re.search(r'^license\s*=\s*"([^"]+)"', toml.read_text(encoding="utf-8"), flags=re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def _std_license_text(spdx: str) -> str | None:
+    """SPDX 复合表达式中挑一个本地已有的标准许可全文作为兜底（覆盖缺 LICENSE 文件的 crate）。"""
+    if not spdx:
+        return None
+    tokens = re.split(r"\s+(?:OR|AND)\s+|[/\s]+", spdx.replace("(", "").replace(")", ""))
+    for tok in tokens:
+        p = ROOT / "LICENSE" if tok == "GPL-3.0-only" else LICENSES_DIR / f"{tok}.txt"
+        if p.is_file():
+            try:
+                return p.read_text(encoding="utf-8")
+            except OSError:
+                pass
+    return None
+
+
+def third_party_license_bundle() -> str:
+    """按 Cargo.lock 汇总全部 crates.io 依赖的许可证/NOTICE 原文（相同正文合并去重）。"""
+    lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
+    pkgs: list[tuple[str, str]] = []
+    for block in lock.split("[[package]]")[1:]:
+        name = re.search(r'^name\s*=\s*"([^"]+)"', block, flags=re.M)
+        ver = re.search(r'^version\s*=\s*"([^"]+)"', block, flags=re.M)
+        src = re.search(r'^source\s*=\s*"([^"]+)"', block, flags=re.M)
+        if name and ver and src and src.group(1).startswith("registry+"):
+            pkgs.append((name.group(1), ver.group(1)))
+
+    cargo_home = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo"))
+    src_roots = sorted(cargo_home.glob("registry/src/*"))
+    groups: dict[str, dict[str, object]] = {}
+    missing: list[str] = []
+    seen: set[tuple[str, str]] = set()
+
+    for name, ver in pkgs:
+        if (name, ver) in seen:
+            continue
+        seen.add((name, ver))
+        crate_dir = next(
+            (r / f"{name}-{ver}" for r in src_roots if (r / f"{name}-{ver}").is_dir()), None
+        )
+        spdx = _crate_spdx(crate_dir)
+        texts: list[str] = []
+        if crate_dir is not None:
+            for f in sorted(crate_dir.iterdir()):
+                if not f.is_file() or f.stat().st_size > 100_000:
+                    continue
+                if f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
+                    try:
+                        texts.append(f.read_text(encoding="utf-8-sig", errors="replace"))
+                    except OSError:
+                        pass
+        if not texts:
+            std = _std_license_text(spdx)
+            if std:
+                texts.append(std)
+        if not texts:
+            missing.append(f"  - {name} {ver} [{spdx or '未声明'}] https://crates.io/crates/{name}/{ver}")
+            continue
+        body = "\n\n".join(t.strip() for t in texts)
+        key = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        entry = f"  - {name} {ver} [{spdx or '见原文'}]"
+        if key not in groups:
+            groups[key] = {"entries": [entry], "body": body}
+        else:
+            entries = groups[key]["entries"]
+            assert isinstance(entries, list)
+            entries.append(entry)
+
+    parts = [
+        "海湾播放器（Haiwan Player）Rust 依赖许可证与 NOTICE 原文汇总",
+        "=" * 64,
+        "本文件按 Cargo.lock 列出全部 crates.io 依赖（含传递依赖）的许可证与 NOTICE 原文，",
+        "相同正文已合并列出以节省篇幅。本项目未修改任何 crates.io 依赖的源码。",
+        "主程序与 libmpv/Slint 的许可说明见 LICENSE.txt 与 THIRD-PARTY-NOTICES.txt。",
+        "",
+    ]
+    for idx, g in enumerate(groups.values(), 1):
+        entries = g["entries"]
+        assert isinstance(entries, list)
+        parts.append("-" * 64)
+        parts.append(f"[{idx}] 以下 {len(entries)} 项依赖共享同一许可文本：")
+        parts.extend(entries)
+        parts.append("-" * 64)
+        parts.append(str(g["body"]))
+        parts.append("")
+    if missing:
+        parts.append("-" * 64)
+        parts.append(f"以下 {len(missing)} 项依赖未在本地 cargo 缓存中找到许可原文，请按下列链接查阅：")
+        parts.extend(missing)
+        parts.append("")
+    return "\n".join(parts) + "\n"
 
 
 def main() -> int:
@@ -210,6 +321,8 @@ def main() -> int:
 
     notices_txt = third_party_notices()
     (dist / "THIRD-PARTY-NOTICES.txt").write_text(notices_txt, encoding="utf-8-sig")
+    licenses_txt = third_party_license_bundle()
+    (dist / "THIRD-PARTY-LICENSES.txt").write_text(licenses_txt, encoding="utf-8-sig")
 
     (dist / "README.txt").write_text(README_TXT, encoding="utf-8-sig")
 
@@ -226,6 +339,7 @@ def main() -> int:
             zf.writestr("haiwan-player/README.txt", README_TXT.encode("utf-8-sig"))
             zf.writestr("haiwan-player/LICENSE.txt", license_bytes)
             zf.writestr("haiwan-player/THIRD-PARTY-NOTICES.txt", notices_txt.encode("utf-8-sig"))
+            zf.writestr("haiwan-player/THIRD-PARTY-LICENSES.txt", licenses_txt.encode("utf-8-sig"))
         with zipfile.ZipFile(zip_path, "r") as zf:
             bad = zf.testzip()
             if bad:

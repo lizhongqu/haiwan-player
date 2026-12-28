@@ -1,6 +1,6 @@
 [package]
 name = "haiwan-player"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "海湾播放器 - 基于 libmpv + Slint 的本地视频播放器"
 license = "GPL-3.0-only"

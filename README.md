@@ -140,7 +140,7 @@
    ```
 
    - 编译 `cargo build --release`，把 `libmpv-2.dll` 复制到 `target/release/`（`build.rs` 也做了这件事，直接 `cargo run --release` 同样能跑）。
-   - 输出 `dist/haiwan-player.exe`、`dist/libmpv-2.dll`、`dist/README.txt`、`dist/LICENSE.txt`（GPL-3.0 全文）、`dist/THIRD-PARTY-NOTICES.txt`（第三方许可与源码获取说明），以及可直接上传 GitHub Releases 的 `dist/haiwan-player-<version>-windows-x86_64.zip`（自动 `testzip()` 校验，zip 内顶层为 `haiwan-player/` 目录，上述许可文件均已打入包内）。
+   - 输出 `dist/haiwan-player.exe`、`dist/libmpv-2.dll`、`dist/README.txt`、`dist/LICENSE.txt`（GPL-3.0 全文与本项目版权声明）、`dist/THIRD-PARTY-NOTICES.txt`（第三方许可与源码获取说明）、`dist/THIRD-PARTY-LICENSES.txt`（按 `Cargo.lock` 自动汇总全部 crates.io 依赖的许可证与 NOTICE 原文，含缺文件的 librqbit 等 Apache-2.0 组件），以及可直接上传 GitHub Releases 的 `dist/haiwan-player-<version>-windows-x86_64.zip`（自动 `testzip()` 校验，zip 内顶层为 `haiwan-player/` 目录，上述许可文件均已打入包内）。
 
 3. **单元测试与实机回归**：
 
@@ -188,7 +188,7 @@ src/single_instance.rs 单窗口模式与跨进程 IPC 转发
 lib/include/      mpv 头文件（参考用；libmpv-2.dll 不入库，由 fetch_mpv.py 获取）
 icons/            应用图标（PNG + ICO），当前使用 01-hologram-neon.ico
 docs/             README 引用的截图等文档图片
-scripts/          package.py / fetch_mpv.py / embed_icon.py / make_icons.py
+scripts/          package.py / fetch_mpv.py / embed_icon.py / make_icons.py / licenses/（标准许可全文兜底）
 tests/            e2e_check.py 端到端实机回归
 testdata/         测试视频（Big Buck Bunny 片段，CC BY 3.0）
 .cargo/config.toml 不含 target-dir / linker 等绝对路径覆盖，默认输出到项目内 target/
@@ -238,7 +238,7 @@ build.bat         一键编译 release 并打包到 dist/
 |---|---|---|---|
 | **mpv / libmpv / FFmpeg** | `zhongfly/mpv-winbuild` 锁定构建 `2026-12-26-b7b815eabe`（mpv commit `b7b815eabe`） | GPL（标准构建含 GPL 组件，整体随 GPL 条款分发） | `libmpv-2.dll` 不入 Git 仓库，由 `scripts/fetch_mpv.py` 下载并强制校验固定 SHA-256 后随 Release zip 分发。对应源码见 mpv 精确提交（https://github.com/mpv-player/mpv/tree/b7b815eabe3beb235afb02a209cd080a5053eca3 ）与构建仓库锁定 tag（https://github.com/zhongfly/mpv-winbuild/tree/2026-12-26-b7b815eabe ），详细声明随包附在 `THIRD-PARTY-NOTICES.txt` 中。 |
 | **Slint** | `1.19`（crates.io） | `GPL-3.0-only`（三选一授权中由本项目选用） | 声明式桌面 UI 框架，官网 https://slint.dev 。 |
-| **librqbit** | `8.x`（crates.io） | Apache-2.0 | 纯 Rust BitTorrent 客户端引擎（磁力解析与下载）。 |
+| **librqbit** | `8.x`（crates.io） | Apache-2.0 | 纯 Rust BitTorrent 客户端引擎（磁力解析与下载）；其及全部传递依赖的许可证/NOTICE 原文随包附在 `THIRD-PARTY-LICENSES.txt`。 |
 | **libloading** | `0.9` | ISC | 运行时动态加载 `libmpv-2.dll`。 |
 | **rfd** | `0.18` | MIT | 原生文件打开对话框。 |
 | **tokio / url** | `1.x` / `2.x` | MIT / `MIT OR Apache-2.0` | 磁力下载后台异步运行时与 URL 解析。 |
@@ -246,7 +246,7 @@ build.bat         一键编译 release 并打包到 dist/
 
 ### 图标与测试素材说明
 
-- **应用图标**：位于 `icons/`，程序与打包脚本使用 `01-hologram-neon.ico`（PNG/ICO 多尺寸文件由 `scripts/make_icons.py` 加工生成；原始设计大图不随源码仓库分发，保留相关权利）。
+- **应用图标**：位于 `icons/`，三套图标均为本项目原创设计并随本项目按 **GPL-3.0-only** 授权；程序与打包脚本使用 `01-hologram-neon.ico`（PNG/ICO 多尺寸文件由 `scripts/make_icons.py` 加工生成；原始设计大图不随源码仓库分发）。
 - **测试视频**：`testdata/sample.mp4` 片段来自开源动画短片 **《Big Buck Bunny》Sunflower version**，版权归属 **Blender Foundation**（https://www.blender.org/ ，项目主页 https://peach.blender.org/ ），基于 **[Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/)** 许可使用。此处仅作播放器功能测试与 README 演示画面用途。
 
 ### 免责条款

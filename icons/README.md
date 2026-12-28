@@ -21,3 +21,7 @@ python scripts\embed_icon.py "target\release\haiwan-player.exe" "icons\02-titani
 （把 `.ico` 换成其它图标文件即可换图标；窗口内标题栏图标在 `src/main.rs` 中按组资源 ID=1 加载。）
 
 重新生成三套标准圆角透明图标：把原始大图放进 `icons/raw/` 后运行 `python scripts/make_icons.py`（原始大图不随源码仓库分发）。
+
+## 授权
+
+三套图标均为本项目原创设计，随本项目一并以 **GPL-3.0-only** 授权（见仓库根目录 `LICENSE`）；原始设计大图不随源码仓库分发。
